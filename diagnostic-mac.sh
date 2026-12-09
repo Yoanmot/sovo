@@ -13,7 +13,7 @@ APP="${SOVO_APP:-/Applications/Sovo.app}"
 LOG="${SOVO_LOG:-$HOME/Library/Logs/Sovo.log}"
 MODELS_DIR="$HOME/Documents/huggingface/models/argmaxinc/whisperkit-coreml"
 DOWNLOAD_URL="https://github.com/Yoanmot/sovo/releases/latest/download/Sovo-Mac.zip"
-LATEST_VERSION="1.2"   # à mettre à jour à chaque nouvelle release Mac
+LATEST_VERSION="1.3"   # à mettre à jour à chaque nouvelle release Mac
 REPORT="${TMPDIR:-/tmp}/sovo-diagnostic.txt"
 PROBLEMS=()
 
@@ -73,7 +73,8 @@ relaunch_sovo() {
   for i in $(seq 1 20); do
     sleep 0.5
     if pgrep -x Sovo >/dev/null && [ "$(perm_input_monitoring)" != unknown ]; then
-      sleep 1.5   # laisse le temps à la ligne du micro d'arriver
+      # La ligne du micro arrive un peu après : l'attendre, sinon « refusé » à tort.
+      local j; for j in $(seq 1 20); do [ "$(perm_microphone)" != unknown ] && break; sleep 0.5; done
       return 0
     fi
   done
@@ -303,7 +304,7 @@ main() {
       if [ "$(echo "$s" | grep -c "Done in\|Recording too short")" -gt "$before" ]; then
         local last; last=$(echo "$s" | grep "Done in\|Recording too short" | tail -1)
         if echo "$last" | grep -q "Done in"; then ok "Dictée réussie : ${last#*→ }"
-        else ko "Sovo a entendu Fn mais pas ta voix (enregistrement trop court ou silencieux) : vérifie le micro."; fi
+        else ko "Sovo a entendu Fn mais pas ta voix (enregistrement trop court ou silencieux) : vérifie le micro. $(log_since_launch | grep "Engine start failed\|Capture session\|installTap" | tail -2 | cut -c1-160 | tr '\n' ' ')"; fi
         break
       fi
       sleep 1; t=$((t + 1))
