@@ -66,19 +66,39 @@ perm_microphone() {
   else echo unknown; fi
 }
 
+launch_count() {
+  local n; n=$(grep -c "===== Sovo launched" "$LOG" 2>/dev/null); echo "${n:-0}"
+}
+
+# Quitte Sovo, attend qu'il soit vraiment fermé, le rouvre, et attend que le NOUVEAU
+# lancement ait écrit son journal (sinon on lirait les autorisations de l'ancien).
 relaunch_sovo() {
-  pkill -x Sovo 2>/dev/null && sleep 1.5
-  open "$APP" 2>/dev/null
-  local i
-  for i in $(seq 1 20); do
-    sleep 0.5
-    if pgrep -x Sovo >/dev/null && [ "$(perm_input_monitoring)" != unknown ]; then
-      # La ligne du micro arrive un peu après : l'attendre, sinon « refusé » à tort.
-      local j; for j in $(seq 1 20); do [ "$(perm_microphone)" != unknown ] && break; sleep 0.5; done
-      return 0
-    fi
+  local before i attempt
+  before=$(launch_count)
+  pkill -x Sovo 2>/dev/null
+  for i in $(seq 1 20); do pgrep -x Sovo >/dev/null || break; sleep 0.25; done
+  pkill -9 -x Sovo 2>/dev/null; sleep 0.5
+  for attempt in 1 2 3; do
+    open "$APP" 2>/dev/null
+    for i in $(seq 1 20); do
+      sleep 0.5
+      if [ "$(launch_count)" != "$before" ] && pgrep -x Sovo >/dev/null && [ "$(perm_input_monitoring)" != unknown ]; then
+        # La ligne du micro arrive un peu après : l'attendre, sinon « refusé » à tort.
+        local j; for j in $(seq 1 20); do [ "$(perm_microphone)" != unknown ] && break; sleep 0.5; done
+        return 0
+      fi
+    done
   done
-  pgrep -x Sovo >/dev/null
+  return 1
+}
+
+# Sovo doit tourner. Fermé sans plantage (macOS le ferme quand on active
+# « Surveillance de l'entrée ») : on le relance. Planté : code 1.
+ensure_running() {
+  pgrep -x Sovo >/dev/null && return 0
+  if log_since_launch | grep -q "Terminating app"; then return 1; fi
+  info "Sovo a été fermé (macOS le fait parfois après une autorisation) : je le relance."
+  relaunch_sovo
 }
 
 selected_model() {
@@ -101,7 +121,7 @@ model_complete() {
 # Raison du dernier plantage, lue dans le journal (message d'exception d'Apple).
 crash_reason() {
   local r
-  r=$(grep -h "Terminating app\|reason:" "$LOG" 2>/dev/null | tail -1 | cut -c1-300)
+  r=$(log_since_launch | grep "Terminating app" | tail -1 | sed 's/.*reason: //' | cut -c1-250)
   echo "${r:-raison inconnue}"
 }
 
@@ -132,7 +152,7 @@ check_permissions() {
       open_pane "Privacy_ListenEvent"
       info "J'ai ouvert le bon réglage : active l'interrupteur à côté de Sovo."
       info "Sovo n'est pas dans la liste ? Clique sur + en bas, choisis Sovo dans Applications."
-      info "Si macOS propose « Quitter et rouvrir », clique « Plus tard » : je relance Sovo moi-même."
+      info "Si macOS propose « Quitter et rouvrir », clique dessus : c'est normal, je vérifie ensuite."
       pause "Une fois activé, appuie sur Entrée."; changed=1
     fi
     if [ "$state_mic" != granted ]; then
@@ -270,7 +290,7 @@ main() {
   local t=0 s size
   while :; do
     s=$(log_since_launch)
-    if ! pgrep -x Sovo >/dev/null; then
+    if ! ensure_running; then
       ko "Sovo s'est arrêté brutalement (plantage) : $(crash_reason)"
       break
     fi
@@ -312,6 +332,7 @@ main() {
   # ---------------------------------------------------------------- 6. Essai réel
   if [ ${#PROBLEMS[@]} -eq 0 ] && [ -e /dev/tty ] && [ -z "${SOVO_DIAG_AUTO:-}" ]; then
     title "6. Essai réel"
+    ensure_running >/dev/null
     info "Ouvre Notes (ou n'importe quel champ texte), clique dedans,"
     info "maintiens Fn, dis une phrase, relâche. J'attends 60 secondes."
     local attempt result
@@ -341,7 +362,12 @@ fn_test() {
   while [ "$t" -lt 60 ]; do
     s=$(log_since_launch)
     echo "$s" | grep -q "\[Audio\] start()" && pressed=1
-    if ! pgrep -x Sovo >/dev/null; then ko "Sovo a planté pendant l'essai : $(crash_reason)"; return 0; fi
+    if ! pgrep -x Sovo >/dev/null; then
+      if ! ensure_running; then ko "Sovo a planté pendant l'essai : $(crash_reason)"; return 0; fi
+      before=$(log_since_launch | grep -c "Done in\\|Recording too short"); t=0
+      info "Sovo est relancé : refais l'essai (maintiens Fn, parle, relâche)."
+      continue
+    fi
     if [ "$(echo "$s" | grep -c "Done in\|Recording too short")" -gt "$before" ]; then
       last=$(echo "$s" | grep "Done in\|Recording too short" | tail -1)
       if echo "$last" | grep -q "Done in"; then ok "Dictée réussie : ${last#*→ }"
