@@ -105,85 +105,9 @@ crash_reason() {
   echo "${r:-raison inconnue}"
 }
 
-open_pane() { open "x-apple.systempreferences:com.apple.preference.security?$1" 2>/dev/null; }
-
-main() {
-  echo "${B}Diagnostic Sovo${N} : je vérifie tout, je répare ce que je peux et je t'ouvre les bons réglages pour le reste."
-  echo "Sovo va être redémarré pendant le diagnostic, c'est normal."
-
-  # ---------------------------------------------------------------- 1. Mac
-  title "1. Ton Mac"
-  local osv major
-  osv=$(sw_vers -productVersion); major=${osv%%.*}
-  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
-    ok "Puce Apple ($(sysctl -n machdep.cpu.brand_string 2>/dev/null))"
-  else
-    ko "Mac à processeur Intel : Sovo ne fonctionne que sur les Mac à puce Apple (M1 ou plus récent)."
-    finish; return
-  fi
-  if [ "$major" -ge 14 ]; then ok "macOS $osv"
-  else ko "macOS $osv : Sovo demande macOS 14 (Sonoma) ou plus récent. Mets ton Mac à jour puis relance ce diagnostic."; finish; return; fi
-
-  # ---------------------------------------------------------------- 2. App
-  title "2. L'application"
-  if [ ! -d "$APP" ]; then
-    local found
-    found=$(mdfind "kMDItemCFBundleIdentifier == '$BUNDLE_ID'" 2>/dev/null | grep -v "AppTranslocation\|/Library/Developer\|/Build/Products" | head -1)
-    if [ -n "$found" ]; then
-      warn "Sovo est ici : $found, il doit être dans Applications."
-      if ask_yes "Je le déplace dans Applications ?"; then
-        pkill -x Sovo 2>/dev/null; sleep 1
-        if mv "$found" "$APP" 2>/dev/null || sudo mv "$found" "$APP"; then ok "Sovo déplacé dans Applications"
-        else ko "Impossible de déplacer Sovo : glisse-le toi-même dans Applications puis relance ce diagnostic."; finish; return; fi
-      else
-        ko "Sovo n'est pas dans Applications."; finish; return
-      fi
-    else
-      ko "Sovo n'est pas installé. Je télécharge le zip : double-clique dessus, glisse Sovo.app dans Applications, puis relance ce diagnostic."
-      open "$DOWNLOAD_URL"; finish; return
-    fi
-  else
-    ok "Sovo est dans Applications (version $(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null))"
-  fi
-
-  local current; current=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null)
-  if [ "$current" != "$LATEST_VERSION" ] && [ -z "${SOVO_APP:-}" ]; then
-    warn "Sovo $current est installé, la version $LATEST_VERSION corrige des bugs. Je la télécharge et je l'installe…"
-    local tmpd; tmpd=$(mktemp -d)
-    if curl -fsSL -o "$tmpd/Sovo.zip" "$DOWNLOAD_URL" && ditto -x -k "$tmpd/Sovo.zip" "$tmpd" && [ -d "$tmpd/Sovo.app" ]; then
-      pkill -x Sovo 2>/dev/null; sleep 1
-      if { rm -rf "$APP" && ditto "$tmpd/Sovo.app" "$APP"; } 2>/dev/null || { sudo rm -rf "$APP" && sudo ditto "$tmpd/Sovo.app" "$APP"; }; then
-        ok "Sovo mis à jour en $LATEST_VERSION (tes autorisations sont conservées)"
-      else
-        ko "Impossible d'installer la mise à jour : retélécharge Sovo et remplace-le dans Applications."; open "$DOWNLOAD_URL"; rm -rf "$tmpd"; finish; return
-      fi
-    else
-      ko "Téléchargement de la mise à jour impossible : vérifie ta connexion Internet."; rm -rf "$tmpd"; finish; return
-    fi
-    rm -rf "$tmpd"
-  fi
-
-  if codesign --verify --deep --strict "$APP" 2>/dev/null; then ok "L'app est intacte"
-  else ko "L'app est abîmée (téléchargement incomplet ?). Supprime Sovo de Applications, retélécharge-le, puis relance ce diagnostic."; open "$DOWNLOAD_URL"; finish; return; fi
-
-  if xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1; then
-    if xattr -dr com.apple.quarantine "$APP" 2>/dev/null || sudo xattr -dr com.apple.quarantine "$APP"; then
-      ok "Blocage de macOS retiré (c'est ce qui empêchait souvent Sovo de s'ouvrir)"
-    else
-      ko "Impossible de retirer le blocage de macOS."
-    fi
-  else
-    ok "Pas de blocage macOS"
-  fi
-
-  # ---------------------------------------------------------------- 3. Lancement + autorisations
-  title "3. Lancement et autorisations"
-  if relaunch_sovo; then ok "Sovo tourne"
-  else
-    ko "Sovo ne démarre pas. Réglages Système > Confidentialité et sécurité, tout en bas : clique « Ouvrir quand même » si tu vois Sovo, puis relance ce diagnostic."
-    open_pane "Privacy_Security"; finish; return
-  fi
-
+# Vérifie les trois autorisations dans le journal, ouvre le réglage de chaque manque,
+# relance Sovo et revérifie (remise à zéro tccutil au 2e échec).
+check_permissions() {
   local round state_ax state_im state_mic changed
   for round in 1 2 3; do
     if [ "$(perm_microphone)" = pending ]; then
@@ -232,6 +156,101 @@ main() {
   [ "$state_ax" = granted ]  && ok "Accessibilité"           || ko "Accessibilité toujours manquante"
   [ "$state_im" = granted ]  && ok "Surveillance de l'entrée" || ko "Surveillance de l'entrée toujours manquante"
   [ "$state_mic" = granted ] && ok "Micro"                    || ko "Micro toujours refusé"
+}
+
+# Remet à zéro les trois autorisations de Sovo : macOS les redemande proprement.
+reset_permissions() {
+  local svc
+  for svc in Accessibility ListenEvent Microphone; do
+    tccutil reset "$svc" "$BUNDLE_ID" >/dev/null 2>&1
+  done
+}
+
+open_pane() { open "x-apple.systempreferences:com.apple.preference.security?$1" 2>/dev/null; }
+
+main() {
+  echo "${B}Diagnostic Sovo${N} : je vérifie tout, je répare ce que je peux et je t'ouvre les bons réglages pour le reste."
+  echo "Sovo va être redémarré pendant le diagnostic, c'est normal."
+
+  # ---------------------------------------------------------------- 1. Mac
+  title "1. Ton Mac"
+  local osv major
+  osv=$(sw_vers -productVersion); major=${osv%%.*}
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
+    ok "Puce Apple ($(sysctl -n machdep.cpu.brand_string 2>/dev/null))"
+  else
+    ko "Mac à processeur Intel : Sovo ne fonctionne que sur les Mac à puce Apple (M1 ou plus récent)."
+    finish; return
+  fi
+  if [ "$major" -ge 14 ]; then ok "macOS $osv"
+  else ko "macOS $osv : Sovo demande macOS 14 (Sonoma) ou plus récent. Mets ton Mac à jour puis relance ce diagnostic."; finish; return; fi
+
+  # ---------------------------------------------------------------- 2. App
+  title "2. L'application"
+  if [ ! -d "$APP" ]; then
+    local found
+    found=$(mdfind "kMDItemCFBundleIdentifier == '$BUNDLE_ID'" 2>/dev/null | grep -v "AppTranslocation\|/Library/Developer\|/Build/Products" | head -1)
+    if [ -n "$found" ]; then
+      warn "Sovo est ici : $found, il doit être dans Applications."
+      if ask_yes "Je le déplace dans Applications ?"; then
+        pkill -x Sovo 2>/dev/null; sleep 1
+        if mv "$found" "$APP" 2>/dev/null || sudo mv "$found" "$APP"; then ok "Sovo déplacé dans Applications"
+        else ko "Impossible de déplacer Sovo : glisse-le toi-même dans Applications puis relance ce diagnostic."; finish; return; fi
+      else
+        ko "Sovo n'est pas dans Applications."; finish; return
+      fi
+    else
+      ko "Sovo n'est pas installé. Je télécharge le zip : double-clique dessus, glisse Sovo.app dans Applications, puis relance ce diagnostic."
+      open "$DOWNLOAD_URL"; finish; return
+    fi
+  else
+    ok "Sovo est dans Applications (version $(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null))"
+  fi
+
+  local current; current=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null)
+  if [ "$current" != "$LATEST_VERSION" ] && [ -z "${SOVO_APP:-}" ]; then
+    warn "Sovo $current est installé, la version $LATEST_VERSION corrige des bugs. Je la télécharge et je l'installe…"
+    local tmpd; tmpd=$(mktemp -d)
+    if curl -fsSL -o "$tmpd/Sovo.zip" "$DOWNLOAD_URL" && ditto -x -k "$tmpd/Sovo.zip" "$tmpd" && [ -d "$tmpd/Sovo.app" ]; then
+      pkill -x Sovo 2>/dev/null; sleep 1
+      if { rm -rf "$APP" && ditto "$tmpd/Sovo.app" "$APP"; } 2>/dev/null || { sudo rm -rf "$APP" && sudo ditto "$tmpd/Sovo.app" "$APP"; }; then
+        ok "Sovo mis à jour en $LATEST_VERSION"
+        if [ -z "${SOVO_NO_TCC_RESET:-}" ]; then
+          reset_permissions
+          warn "Nouvelle version : macOS doit réautoriser Sovo. J'ai remis ses autorisations à zéro."
+          info "À l'étape suivante, je t'ouvre chaque réglage : tu n'as qu'à réactiver Sovo."
+        fi
+      else
+        ko "Impossible d'installer la mise à jour : retélécharge Sovo et remplace-le dans Applications."; open "$DOWNLOAD_URL"; rm -rf "$tmpd"; finish; return
+      fi
+    else
+      ko "Téléchargement de la mise à jour impossible : vérifie ta connexion Internet."; rm -rf "$tmpd"; finish; return
+    fi
+    rm -rf "$tmpd"
+  fi
+
+  if codesign --verify --deep --strict "$APP" 2>/dev/null; then ok "L'app est intacte"
+  else ko "L'app est abîmée (téléchargement incomplet ?). Supprime Sovo de Applications, retélécharge-le, puis relance ce diagnostic."; open "$DOWNLOAD_URL"; finish; return; fi
+
+  if xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1; then
+    if xattr -dr com.apple.quarantine "$APP" 2>/dev/null || sudo xattr -dr com.apple.quarantine "$APP"; then
+      ok "Blocage de macOS retiré (c'est ce qui empêchait souvent Sovo de s'ouvrir)"
+    else
+      ko "Impossible de retirer le blocage de macOS."
+    fi
+  else
+    ok "Pas de blocage macOS"
+  fi
+
+  # ---------------------------------------------------------------- 3. Lancement + autorisations
+  title "3. Lancement et autorisations"
+  if relaunch_sovo; then ok "Sovo tourne"
+  else
+    ko "Sovo ne démarre pas. Réglages Système > Confidentialité et sécurité, tout en bas : clique « Ouvrir quand même » si tu vois Sovo, puis relance ce diagnostic."
+    open_pane "Privacy_Security"; finish; return
+  fi
+
+  check_permissions
 
   # ---------------------------------------------------------------- 4. Modèle
   title "4. Modèle de transcription"
@@ -295,27 +314,44 @@ main() {
     title "6. Essai réel"
     info "Ouvre Notes (ou n'importe quel champ texte), clique dedans,"
     info "maintiens Fn, dis une phrase, relâche. J'attends 60 secondes."
-    local before; before=$(log_since_launch | grep -c "Done in\|Recording too short")
-    local pressed=0; t=0
-    while [ "$t" -lt 60 ]; do
-      s=$(log_since_launch)
-      echo "$s" | grep -q "\[Audio\] start()" && pressed=1
-      if ! pgrep -x Sovo >/dev/null; then ko "Sovo a planté pendant l'essai : $(crash_reason)"; t=-1; break; fi
-      if [ "$(echo "$s" | grep -c "Done in\|Recording too short")" -gt "$before" ]; then
-        local last; last=$(echo "$s" | grep "Done in\|Recording too short" | tail -1)
-        if echo "$last" | grep -q "Done in"; then ok "Dictée réussie : ${last#*→ }"
-        else ko "Sovo a entendu Fn mais pas ta voix (enregistrement trop court ou silencieux) : vérifie le micro. $(log_since_launch | grep "Engine start failed\|Capture session\|installTap" | tail -2 | cut -c1-160 | tr '\n' ' ')"; fi
-        break
+    local attempt result
+    for attempt in 1 2; do
+      fn_test; result=$?
+      [ "$result" = 2 ] || break
+      [ "$attempt" = 1 ] || { ko "Sovo n'a pas entendu la touche Fn (clavier externe sans Fn ? réglage Clavier ?)."; break; }
+      warn "Sovo n'a pas entendu la touche Fn."
+      if ask_yes "Souvent, macOS garde une autorisation périmée. Je les remets à zéro et on réessaie ?"; then
+        reset_permissions
+        relaunch_sovo >/dev/null
+        check_permissions
+        info "On réessaie : clique dans Notes, maintiens Fn, dis une phrase, relâche."
+      else
+        ko "Sovo n'a pas entendu la touche Fn (clavier externe sans Fn ? réglage Clavier ?)."; break
       fi
-      sleep 1; t=$((t + 1))
     done
-    if [ "$t" -ge 60 ]; then
-      if [ "$pressed" = 1 ]; then ko "Sovo a enregistré mais la transcription n'est pas revenue."
-      else ko "Sovo n'a pas entendu la touche Fn (clavier externe sans Fn ? réglage Clavier ?)."; fi
-    fi
   fi
 
   finish
+}
+
+# Essai réel : 0 = dictée réussie ou problème déjà signalé, 2 = Fn jamais reçu.
+fn_test() {
+  local before s t=0 pressed=0 last
+  before=$(log_since_launch | grep -c "Done in\|Recording too short")
+  while [ "$t" -lt 60 ]; do
+    s=$(log_since_launch)
+    echo "$s" | grep -q "\[Audio\] start()" && pressed=1
+    if ! pgrep -x Sovo >/dev/null; then ko "Sovo a planté pendant l'essai : $(crash_reason)"; return 0; fi
+    if [ "$(echo "$s" | grep -c "Done in\|Recording too short")" -gt "$before" ]; then
+      last=$(echo "$s" | grep "Done in\|Recording too short" | tail -1)
+      if echo "$last" | grep -q "Done in"; then ok "Dictée réussie : ${last#*→ }"
+      else ko "Sovo a entendu Fn mais pas ta voix (enregistrement trop court ou silencieux) : vérifie le micro. $(echo "$s" | grep "Engine start failed\|Capture session\|installTap" | tail -2 | cut -c1-160 | tr '\n' ' ')"; fi
+      return 0
+    fi
+    sleep 1; t=$((t + 1))
+  done
+  if [ "$pressed" = 1 ]; then ko "Sovo a enregistré mais la transcription n'est pas revenue."; return 0; fi
+  return 2
 }
 
 finish() {
