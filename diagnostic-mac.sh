@@ -13,6 +13,7 @@ APP="${SOVO_APP:-/Applications/Sovo.app}"
 LOG="${SOVO_LOG:-$HOME/Library/Logs/Sovo.log}"
 MODELS_DIR="$HOME/Documents/huggingface/models/argmaxinc/whisperkit-coreml"
 DOWNLOAD_URL="https://github.com/Yoanmot/sovo/releases/latest/download/Sovo-Mac.zip"
+LATEST_VERSION="1.2"   # à mettre à jour à chaque nouvelle release Mac
 REPORT="${TMPDIR:-/tmp}/sovo-diagnostic.txt"
 PROBLEMS=()
 
@@ -142,6 +143,23 @@ main() {
     fi
   else
     ok "Sovo est dans Applications (version $(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null))"
+  fi
+
+  local current; current=$(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null)
+  if [ "$current" != "$LATEST_VERSION" ] && [ -z "${SOVO_APP:-}" ]; then
+    warn "Sovo $current est installé, la version $LATEST_VERSION corrige des bugs. Je la télécharge et je l'installe…"
+    local tmpd; tmpd=$(mktemp -d)
+    if curl -fsSL -o "$tmpd/Sovo.zip" "$DOWNLOAD_URL" && ditto -x -k "$tmpd/Sovo.zip" "$tmpd" && [ -d "$tmpd/Sovo.app" ]; then
+      pkill -x Sovo 2>/dev/null; sleep 1
+      if { rm -rf "$APP" && ditto "$tmpd/Sovo.app" "$APP"; } 2>/dev/null || { sudo rm -rf "$APP" && sudo ditto "$tmpd/Sovo.app" "$APP"; }; then
+        ok "Sovo mis à jour en $LATEST_VERSION (tes autorisations sont conservées)"
+      else
+        ko "Impossible d'installer la mise à jour : retélécharge Sovo et remplace-le dans Applications."; open "$DOWNLOAD_URL"; rm -rf "$tmpd"; finish; return
+      fi
+    else
+      ko "Téléchargement de la mise à jour impossible : vérifie ta connexion Internet."; rm -rf "$tmpd"; finish; return
+    fi
+    rm -rf "$tmpd"
   fi
 
   if codesign --verify --deep --strict "$APP" 2>/dev/null; then ok "L'app est intacte"
