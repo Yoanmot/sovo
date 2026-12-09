@@ -96,6 +96,13 @@ model_complete() {
   return 0
 }
 
+# Raison du dernier plantage, lue dans le journal (message d'exception d'Apple).
+crash_reason() {
+  local r
+  r=$(grep -h "Terminating app\|reason:" "$LOG" 2>/dev/null | tail -1 | cut -c1-300)
+  echo "${r:-raison inconnue}"
+}
+
 open_pane() { open "x-apple.systempreferences:com.apple.preference.security?$1" 2>/dev/null; }
 
 main() {
@@ -225,6 +232,10 @@ main() {
   local t=0 s size
   while :; do
     s=$(log_since_launch)
+    if ! pgrep -x Sovo >/dev/null; then
+      ko "Sovo s'est arrêté brutalement (plantage) : $(crash_reason)"
+      break
+    fi
     if echo "$s" | grep -q "Loaded model"; then ok "Modèle chargé par Sovo : prêt à dicter"; break; fi
     if echo "$s" | grep -q "Load failed"; then
       ko "Sovo n'a pas réussi à charger le modèle : $(echo "$s" | grep "Load failed" | tail -1 | cut -c1-200)"
@@ -270,6 +281,7 @@ main() {
     while [ "$t" -lt 60 ]; do
       s=$(log_since_launch)
       echo "$s" | grep -q "\[Audio\] start()" && pressed=1
+      if ! pgrep -x Sovo >/dev/null; then ko "Sovo a planté pendant l'essai : $(crash_reason)"; t=-1; break; fi
       if [ "$(echo "$s" | grep -c "Done in\|Recording too short")" -gt "$before" ]; then
         local last; last=$(echo "$s" | grep "Done in\|Recording too short" | tail -1)
         if echo "$last" | grep -q "Done in"; then ok "Dictée réussie : ${last#*→ }"
@@ -294,8 +306,10 @@ finish() {
     echo "App : $(defaults read "$APP/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || echo absente)"
     echo "Problèmes : ${#PROBLEMS[@]}"
     local p; for p in "${PROBLEMS[@]+"${PROBLEMS[@]}"}"; do echo "- $p"; done
-    echo; echo "--- Journal (60 dernières lignes) ---"
-    tail -60 "$LOG" 2>/dev/null
+    echo; echo "--- Plantages ---"
+    grep -h "Terminating app\|reason:" "$LOG" 2>/dev/null | tail -3
+    echo; echo "--- Journal (80 dernières lignes, piles d'appels retirées) ---"
+    grep -v "^ *[0-9][0-9]*  *[A-Za-z]\|^(\|^)" "$LOG" 2>/dev/null | tail -80
   } > "$REPORT"
   pbcopy < "$REPORT" 2>/dev/null
 
