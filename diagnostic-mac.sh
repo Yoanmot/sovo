@@ -13,7 +13,7 @@ APP="${SOVO_APP:-/Applications/Sovo.app}"
 LOG="${SOVO_LOG:-$HOME/Library/Logs/Sovo.log}"
 MODELS_DIR="$HOME/Documents/huggingface/models/argmaxinc/whisperkit-coreml"
 DOWNLOAD_URL="https://github.com/Yoanmot/sovo/releases/latest/download/Sovo-Mac.zip"
-LATEST_VERSION="1.3"   # à mettre à jour à chaque nouvelle release Mac
+LATEST_VERSION="1.4"   # à mettre à jour à chaque nouvelle release Mac
 REPORT="${TMPDIR:-/tmp}/sovo-diagnostic.txt"
 PROBLEMS=()
 
