@@ -11,9 +11,9 @@ set -u
 BUNDLE_ID="com.yoanmottier.WhisperflowClone"
 APP="${SOVO_APP:-/Applications/Sovo.app}"
 LOG="${SOVO_LOG:-$HOME/Library/Logs/Sovo.log}"
-MODELS_DIR="$HOME/Documents/huggingface/models/argmaxinc/whisperkit-coreml"
+MODELS_DIR="$HOME/Library/Application Support/Sovo/huggingface/models/argmaxinc/whisperkit-coreml"  # depuis la 1.5 (avant : ~/Documents/huggingface)
 DOWNLOAD_URL="https://github.com/Yoanmot/sovo/releases/latest/download/Sovo-Mac.zip"
-LATEST_VERSION="1.4"   # à mettre à jour à chaque nouvelle release Mac
+LATEST_VERSION="1.5"   # à mettre à jour à chaque nouvelle release Mac
 REPORT="${TMPDIR:-/tmp}/sovo-diagnostic.txt"
 PROBLEMS=()
 
@@ -275,7 +275,6 @@ main() {
   # ---------------------------------------------------------------- 4. Modèle
   title "4. Modèle de transcription"
   local model; model=$(selected_model)
-  info "(Si macOS demande que Terminal accède au dossier Documents, clique « Autoriser » : le modèle est rangé là.)"
   if model_complete "$model"; then
     ok "Modèle ${model#openai_whisper-} téléchargé ($(du -sh "$MODELS_DIR/$model" 2>/dev/null | cut -f1))"
   else
